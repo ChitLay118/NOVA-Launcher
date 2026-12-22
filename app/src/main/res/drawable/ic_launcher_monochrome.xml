@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single-color house and star glyph for themed icons (Android 13+ and Tinted appearance). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,32 L32,51 L38,51 L38,72 C38,74.2 39.8,76 42,76 L66,76 C68.2,76 70,74.2 70,72 L70,51 L76,51 Z M49,54 H53 V58 H49 Z M55,54 H59 V58 H55 Z M49,60 H53 V64 H49 Z M55,60 H59 V64 H55 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M42,27 L43.4,30.6 L47,32 L43.4,33.4 L42,37 L40.6,33.4 L37,32 L40.6,30.6 Z" />
+</vector>

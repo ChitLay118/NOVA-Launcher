@@ -1,0 +1,15 @@
+<resources>
+    <string name="source_title">ဖန်သား နောက်ခံ</string>
+    <string name="photo_private">သီးသန့် · အကြံပြုထားသည်</string>
+    <string name="photo_auto">အလိုအလျောက် · ဖိုင်အားလုံးသုံးခွင့်</string>
+    <string name="photo_off">အရောင်ဖျော့သာ</string>
+    <string name="photo_replace">ပုံအစားထိုးရန်</string>
+    <string name="photo_delete">စက်တွင်းမိတ္တူ ဖျက်ရန်</string>
+    <string name="photo_error">ပုံသိမ်း၍ မရပါ</string>
+    <string name="photo_info">သီးသန့်မုဒ်သည် ပုံတစ်ပုံ၏ စက်တွင်းမိတ္တူကို သုံးသည်။ နောက်ခံပုံပြောင်းလဲသည့်အခါ ပြန်ရွေးချယ်ပါ။</string>
+    <string name="source_dismiss">အမြဲတမ်း ဖျောက်ထားရန်</string>
+    <string name="swipe_sensitivity">ပွတ်ဆွဲမှု တုံ့ပြန်နှုန်း</string>
+    <string name="swipe_low">နှေး</string>
+    <string name="swipe_standard">ပုံမှန်</string>
+    <string name="swipe_high">မြန်</string>
+</resources>

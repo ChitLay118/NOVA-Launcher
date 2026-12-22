@@ -1,0 +1,237 @@
+name: Release
+
+# Publishes a GitHub release when versionName in app/build.gradle.kts gets a value
+# that has no v<versionName> tag yet.
+on:
+  push:
+    branches: [main]
+    paths: [app/build.gradle.kts, .github/workflows/release.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release new version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read version
+        id: version
+        run: |
+          name=$(sed -nE 's/^\s*versionName\s*=\s*"([^"]+)".*/\1/p' app/build.gradle.kts)
+          code=$(sed -nE 's/^\s*versionCode\s*=\s*([0-9]+).*/\1/p' app/build.gradle.kts)
+          app_id=$(sed -nE 's/^\s*applicationId\s*=\s*"([^"]+)".*/\1/p' app/build.gradle.kts)
+          if [ -z "$name" ] || [ -z "$code" ]; then
+            echo "::error::versionName or versionCode not found in app/build.gradle.kts"
+            exit 1
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "app_id=$app_id" >> "$GITHUB_OUTPUT"
+          echo "tag=v$name" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$name" > /dev/null; then
+            echo "Tag v$name already exists, nothing to release."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v5
+        if: steps.version.outputs.new == 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        if: steps.version.outputs.new == 'true'
+        # The default package list includes the removed legacy "tools" package.
+        with:
+          packages: platform-tools
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.version.outputs.new == 'true'
+        with:
+          cache-read-only: true
+
+      # Hosted runners have 16 GB; the project defaults are sized for a small desktop.
+      - name: Raise Gradle memory limits
+        if: steps.version.outputs.new == 'true'
+        run: |
+          mkdir -p ~/.gradle
+          cat >> ~/.gradle/gradle.properties <<'EOF'
+          kotlin.daemon.jvmargs=-Xmx3g
+          org.gradle.workers.max=4
+          EOF
+
+      - name: Restore signing keystore
+        if: steps.version.outputs.new == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for var in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Secret $var is not set; releases must be signed with the project key."
+              exit 1
+            fi
+          done
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Run unit tests and build release AAB
+        if: steps.version.outputs.new == 'true'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:testDebugUnitTest :app:bundleRelease --stacktrace
+
+      - name: Build release APKs (arm64-v8a, armeabi-v7a, universal)
+        if: steps.version.outputs.new == 'true'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease -PsplitApks=true --stacktrace
+
+      - name: Prepare release assets and checksums
+        if: steps.version.outputs.new == 'true'
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+          APP_ID: ${{ steps.version.outputs.app_id }}
+          TAG: ${{ steps.version.outputs.tag }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+
+          apk64="NOVA-Launcher-$NAME-arm64-v8a.apk"
+          apk32="NOVA-Launcher-$NAME-armeabi-v7a.apk"
+          apk_univ="NOVA-Launcher-$NAME-universal.apk"
+          aab="NOVA-Launcher-$NAME.aab"
+
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/$apk64"
+          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "dist/$apk32"
+          cp app/build/outputs/apk/release/app-universal-release.apk "dist/$apk_univ"
+          cp app/build/outputs/bundle/release/app-release.aab "dist/$aab"
+
+          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
+            cp app/build/outputs/mapping/release/mapping.txt "dist/NOVA-Launcher-$NAME-mapping.txt"
+          fi
+
+          # Extract signing certificate SHA-1 and SHA-256 fingerprints
+          {
+            echo "Signing certificate fingerprints for NOVA-Launcher $NAME ($APP_ID)"
+            echo "Alias: $KEY_ALIAS"
+            echo
+            keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" \
+              | grep -E 'SHA1:|SHA256:' | sed 's/^[[:space:]]*//'
+          } > dist/signing-fingerprints.txt
+
+          # Generate per-artifact and combined SHA-1 / SHA-256 checksums
+          cd dist
+          : > SHA1SUMS.txt
+          : > SHA256SUMS.txt
+          for file in "$apk64" "$apk32" "$apk_univ" "$aab"; do
+            sha1sum "$file" | tee "$file.sha1" >> SHA1SUMS.txt
+            sha256sum "$file" | tee "$file.sha256" >> SHA256SUMS.txt
+          done
+
+          # Generate release metadata JSON
+          python3 - <<PYEOF
+          import json, os, datetime
+          files = ["$apk64", "$apk32", "$apk_univ", "$aab"]
+          artifacts = []
+          for f in files:
+              artifacts.append({
+                  "name": f,
+                  "size": os.path.getsize(f),
+                  "sha1": open(f + ".sha1").read().split()[0],
+                  "sha256": open(f + ".sha256").read().split()[0],
+              })
+          meta = {
+              "appName": "NOVA-Launcher",
+              "applicationId": "$APP_ID",
+              "versionName": "$NAME",
+              "versionCode": int("$CODE"),
+              "tag": "$TAG",
+              "commit": "$GITHUB_SHA",
+              "builtAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "artifacts": artifacts,
+          }
+          with open("release-metadata.json", "w") as out:
+              json.dump(meta, out, indent=2)
+              out.write("\n")
+          PYEOF
+
+          cat signing-fingerprints.txt
+          echo "--- SHA1SUMS ---"
+          cat SHA1SUMS.txt
+          echo "--- SHA256SUMS ---"
+          cat SHA256SUMS.txt
+
+      - name: Upload release workflow artifacts
+        if: steps.version.outputs.new == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-Launcher-${{ steps.version.outputs.name }}-release
+          path: dist/*
+          retention-days: 30
+
+      - name: Create GitHub release
+        if: steps.version.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          NAME: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+          APP_ID: ${{ steps.version.outputs.app_id }}
+        run: |
+          {
+            echo "**NOVA-Launcher $NAME** (versionCode $CODE · \`$APP_ID\`)"
+            echo
+            echo "### Downloads"
+            echo "- \`NOVA-Launcher-$NAME-arm64-v8a.apk\` — 64-bit ARM (recommended for most modern phones)"
+            echo "- \`NOVA-Launcher-$NAME-armeabi-v7a.apk\` — 32-bit ARM (older devices)"
+            echo "- \`NOVA-Launcher-$NAME-universal.apk\` — Universal APK (all ABIs)"
+            echo "- \`NOVA-Launcher-$NAME.aab\` — Android App Bundle (Google Play)"
+            echo "- \`NOVA-Launcher-$NAME-mapping.txt\` — R8 deobfuscation mapping (if generated)"
+            echo "- \`SHA1SUMS.txt\`, \`SHA256SUMS.txt\`, per-file \`.sha1\` / \`.sha256\`, \`signing-fingerprints.txt\`, \`release-metadata.json\`"
+            echo
+            echo "### Signing Certificate Fingerprints"
+            echo '```'
+            cat dist/signing-fingerprints.txt
+            echo '```'
+            echo
+            echo "### SHA-256 Checksums"
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+            echo
+            echo "### SHA-1 Checksums"
+            echo '```'
+            cat dist/SHA1SUMS.txt
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "NOVA-Launcher $NAME" \
+            --notes-file notes.md \
+            --generate-notes
+
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
